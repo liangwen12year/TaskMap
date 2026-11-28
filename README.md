@@ -1,12 +1,10 @@
 # TaskMap
 
-Code for the anonymous submission:
-
-**TaskMap: Task-Conditioned LLM Adaptation in a Shared Orthogonal Basis**
+Code and experimental artifacts for **TaskMap: Task-Conditioned LLM Adaptation in a Shared Orthogonal Basis**, accepted at ACM WSDM 2027.
 
 TaskMap is a parameter-efficient adaptation method for heterogeneous language-model tasks. It represents task-specific feed-forward-network (FFN) updates using compact coefficient vectors in shared fixed orthogonal bases. A task-conditioned mapper generates block-specific coefficients, while the frozen backbone remains unchanged. An optional router can select a subset of blocks to receive task-specific residual updates.
 
-Our ablations identify block-specific coefficient generation as the clearest performance-sensitive component: sharing coefficients hurts, whereas applying residual updates to all blocks or using fixed random block selection does not. The random-coefficient experiment is an untrained evaluation-only control, so it is not interpreted as an isolated causal test of coefficient values.
+Our exploratory ablations favor block-specific coefficients over shared coefficients. Applying residual updates to all blocks or using fixed random block selection yields competitive scores in the tested runs. These comparisons do not isolate causal effects. The random-coefficient experiment is an untrained evaluation-only control, not an isolated causal test of coefficient values.
 
 A key property of the representation is that, for a fixed layer, block, and projection,
 
@@ -33,7 +31,7 @@ Experiments use **Qwen2.5-1.5B** across classification, question answering, summ
 ## Main Findings
 
 - **Representation:** shared fixed orthogonal bases provide a common low-dimensional coordinate system for task adaptations.
-- **Mechanism:** block-specific coefficient generation is the clearest performance-sensitive component; learned routing and sparsity are not necessary for the observed accuracy improvements.
+- **Mechanism:** exploratory comparisons favor block-specific coefficients over shared coefficients; the tested selection mechanism shows no observed advantage over random or all-block selection. Task-optimized routing remains untested.
 - **Generalization:** task descriptions support zero-shot coefficient generation for unseen tasks, but robustness to description wording remains a primary limitation.
 
 ## Repository Structure
@@ -138,7 +136,7 @@ python train.py \
   --output_dir outputs/lora_r40_seed42
 ```
 
-VeRA, rank 256:
+VeRA, rank 256 (nine-task command example; the reported historical VeRA run used the expanded mixture described below):
 
 ```bash
 python train.py \
@@ -151,7 +149,7 @@ python train.py \
   --output_dir outputs/vera_r256_seed42
 ```
 
-Direct optimization:
+Direct optimization (task-specific coefficients optimized directly, with block selection from initialized route logits; the discrete top-k indices do not receive a direct task-loss gradient):
 
 ```bash
 python train_direct_block_lora.py \
@@ -161,7 +159,7 @@ python train_direct_block_lora.py \
   --paper_tasks
 ```
 
-Full-Factor Hypernetwork:
+Full-Factor Hypernetwork (nine-task command example; the reported historical FFH run used the expanded mixture described below):
 
 ```bash
 python train_hyperlora.py \
@@ -170,6 +168,8 @@ python train_hyperlora.py \
   --seed 42 \
   --paper_tasks
 ```
+
+The reported VeRA and known-task Full-Factor Hypernetwork runs used an expanded training mixture (the nine primary tasks plus IMDb, Emotion and 20 Newsgroups). Their reported macros are recomputed over the nine primary evaluation tasks. See [VeRA log](results/logs_phase4-vera.txt) and [FFH log](results/logs_phase4-hyperlora-fix.txt). The nine-task commands above are not exact recreations of those historical runs.
 
 Per-task LoRA is implemented in:
 
@@ -270,28 +270,27 @@ python train_taskmap.py \
   --seed 42
 ```
 
-### What Matters in TaskMap?
+### What Matters in TaskMap? — Paper Table 6 and Figure 3
 
-Block-specific coefficient generation is the clearest performance-sensitive
-component, whereas learned routing and sparsity are not.
+The trained component variants use the expanded training mixture: the nine primary tasks plus IMDb, Emotion and 20 Newsgroups. The reference is a standard TaskMap run on this mixture (seed 42, 6,000 steps). All macros below are recomputed from the unrounded scores of the nine primary evaluation tasks only; some historical aggregate fields include additional tasks despite their names. Differences are computed before rounding.
 
-| Variant | Change from TaskMap |
-|---|---:|
-| Random-coefficient control | -15.8 |
-| Shared coefficient per layer | -4.8 |
-| All blocks (`rho = 1.0`) | +0.4 |
-| Random routing | +2.2 |
+| Variant | Nine-task macro | Change from expanded reference | Original log |
+|---|---:|---:|---|
+| TaskMap (expanded reference) | 46.1 | — | [Log](results/logs_phase4-web-taskmap.txt) |
+| Random-coefficient control (untrained) | 31.2 | -14.8 | [Log](results/logs_phase5-random-coeff.txt) |
+| Shared coefficients per layer | 42.4 | -3.7 | [Log](results/logs_phase5-shared-coeff.txt) |
+| All blocks (`rho = 1.0`) | 47.5 | +1.4 | [Log](results/logs_phase5-rho1.txt) |
+| Random routing (`rho = 0.75`) | 49.3 | +3.2 | [Log](results/logs_phase5-random-route.txt) |
 
-The random-coefficient row is an evaluation-only control with fixed i.i.d.
-coefficients and top-k routes produced by the initialized mapper; it receives
-no training. It therefore should not be interpreted as a clean isolated causal
-test of coefficient values. In contrast, sharing coefficients hurts, while
-removing sparsity or replacing learned selection with fixed random selection
-does not reduce quality.
+The unrounded expanded-mixture reference is 46.0903529741, distinct from the main three-seed TaskMap result in Table 2. The random-coefficient control uses fixed i.i.d. coefficients and no training. In the [historical evaluation script](https://github.com/liangwen12year/TaskMap/blob/3146b4b9d5d56ecd82ca7893abceaa0e47ab4cf4/train_random_coefficients.py#L116-L151), the router remains at step zero; the [historical router](https://github.com/liangwen12year/TaskMap/blob/3146b4b9d5d56ecd82ca7893abceaa0e47ab4cf4/models/router.py#L85-L135) selects all blocks during dense warmup. The log does not pin the runtime commit or record the actual selected-block count, so this is a code-supported interpretation, not a directly logged count. The control is not an isolated coefficient intervention.
+
+These exploratory comparisons favor block-specific over shared coefficients but do not isolate causal effects. The FFN path uses discrete top-k indices without a direct task-loss gradient to the selection; the results do not rule out task-optimized routing. The example commands above are entry points rather than guarantees of exact historical reproduction.
 
 ### 6. Coefficient-Space Analysis — Paper Figure 4
 
-Figure 4 uses 12 tasks (the 9 evaluation tasks plus SAMSum, APPS, and MBPP). Train a separate checkpoint with all 12 tasks:
+**Historical Figure 4.** The [original checkpoint-analysis log](results/logs_checkpoint_analysis.txt#L54-L115) records ten loaded training tasks: the nine primary tasks plus MBPP. SAMSum and APPS Intro failed to load. The [historical extraction script](https://github.com/liangwen12year/TaskMap/blob/0815eec9f2e7a9c93d333ffd7256be48d745e537/extract_coefficients.py#L16-L25) registered twelve task conditions and loaded the task-code state with `strict=False`; SAMSum and APPS Intro retained initialized residual codes rather than trained task-specific residuals. The [logged extraction results](results/logs_checkpoint_analysis.txt#L527-L568) include all twelve conditions in six families, and the [logged PCA variance ratios](results/logs_checkpoint_analysis.txt#L650-L653) are 51.6% and 18.8% (70.4% combined, rounded). All twelve conditions have a same-family nearest neighbor by coefficient cosine similarity. This is a descriptive analysis, not evidence that all twelve tasks were trained.
+
+**Prospective twelve-task experiment.** The current code adds `--figure4_tasks` and checks for missing trained residuals. The following is an updated protocol for training a new twelve-task checkpoint, not the exact historical experiment that produced Figure 4. It requires successful loading of all twelve datasets:
 
 ```bash
 python train_taskmap.py \
@@ -311,7 +310,7 @@ Then extract coefficients and run PCA:
 python extract_coefficients.py
 ```
 
-This extracts learned task coefficients, computes the PCA visualization, and reports nearest tasks by coefficient cosine similarity.
+This extracts generated task coefficients, computes the PCA visualization, and reports nearest tasks by coefficient cosine similarity. The current extractor rejects checkpoints with missing trained residuals, so the historical ten-task checkpoint cannot be used unchanged with it. Use the historical log above to audit the published figure; new runs may produce different coordinates.
 
 The exact coefficient-space isometry applies within each fixed layer/block/projection basis. Figure 4 averages coefficients across layers before PCA and should therefore be interpreted as an empirical summary of the shared coordinate structure.
 
@@ -326,11 +325,11 @@ The exact coefficient-space isometry applies within each fixed layer/block/proje
 | Shared LoRA r=8 | 7.1M | 40.3 ± 1.0 |
 | Per-task LoRA r=8 | 7.1M / task | 40.6 |
 | VeRA r=256 | 0.6M | 42.5 |
-| **TaskMap** | **35.7M** | **46.3 ± 2.2** |
+| **TaskMap** | **35.7M** | **46.2 ± 2.2** |
 | Full-Factor Hypernetwork | 2.9M | 47.7 |
 | Direct Optimization | 441K total (49K/task × 9 tasks) | 49.3 ± 0.9 |
 
-The macro score averages heterogeneous task metrics on a common 0–100 scale and is used as a compact summary; task-level values should be interpreted within metric type.
+The macro score averages heterogeneous task metrics on a common 0–100 scale and is used as a compact summary; task-level values should be interpreted within metric type. The three TaskMap seed macros are [47.0478664581 (42)](results/logs_phase1-taskmap.txt), [43.1566665498 (137)](results/logs_phase1-taskmap-s137.txt), and [48.4501010799 (2024)](results/logs_phase1-taskmap-s2024.txt). Their unrounded mean is 46.2182113626; the population standard deviation rounds to 2.2.
 
 ### Cold-Start — Paper Tables 4–5
 
@@ -378,8 +377,6 @@ Representative training times:
 
 Actual runtime depends on hardware, software versions, dataset caching, and evaluation frequency.
 
-## Anonymity
+## Publication status
 
-This repository accompanies an anonymous conference submission. Author names, affiliations, acknowledgments, personal usernames, and identifying external links should not be added to the anonymized review mirror.
-
-For double-blind review, link only to the anonymized mirror of this repository rather than to the original GitHub repository.
+This public repository accompanies the accepted ACM WSDM 2027 paper and reflects the camera-ready experimental reporting. Historical experiment logs are retained unchanged. Any separate anonymous review mirror is distinct from this public repository.
